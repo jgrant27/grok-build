@@ -73,10 +73,16 @@ impl SessionActor {
         let Some(first) = stripped_urls.first() else {
             return false;
         };
-        reason == &StripReason::ServerRejected
-            && stripped_urls
+        match reason {
+            // Unambiguous server blame: only persist when every stripped URL is the same image.
+            StripReason::ServerRejected => stripped_urls
                 .iter()
-                .all(|url| url.as_ref() == first.as_ref())
+                .all(|url| url.as_ref() == first.as_ref()),
+            // 413 / too-large retries already dropped these images from the in-flight
+            // request. If we do not persist, the next turn resends the same payload
+            // and the strip loops forever (LEGEND-Case 2026-09-19).
+            StripReason::PayloadHeuristic => true,
+        }
     }
 
     /// Drop abandoned strips at a turn boundary while retaining timed-out requests whose terminal event still owes one request-scoped side effect.
