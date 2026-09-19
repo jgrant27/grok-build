@@ -137,7 +137,10 @@ fn images_stripped(request_id: &RequestId, urls: &[&str], reason: StripReason) -
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn heuristic_images_stripped_does_not_rewrite_history() {
+async fn heuristic_images_stripped_persists_after_completed() {
+    // 413 / too-large already dropped images from the in-flight request.
+    // If we leave them in chat_history, the next turn resends the same payload
+    // and the strip loops (user-visible: "N image(s) were left out of the retry").
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -158,17 +161,18 @@ async fn heuristic_images_stripped_does_not_rewrite_history() {
                 ))
                 .await;
             actor.handle_sampling_event(completed_event(&rid)).await;
-            settle().await;
-
-            let conv = actor.chat_state_handle.get_conversation().await;
+            let conv = wait_for_conversation(&actor, |c| {
+                !conversation_has_image(c, PERSIST_GATE_IMAGE_URI)
+            })
+            .await;
             assert!(
-                conversation_has_image(&conv, PERSIST_GATE_IMAGE_URI),
-                "PayloadHeuristic must stay request-local even after Completed: {conv:?}"
+                !conversation_has_image(&conv, PERSIST_GATE_IMAGE_URI),
+                "PayloadHeuristic must persist after Completed so the next turn is not the same payload: {conv:?}"
             );
             let sent = drain_gateway_debug(&mut gateway_rx);
             assert!(
-                sent.contains("left out of the retry"),
-                "request-local strip must tell the user with the retry wording, sent: {sent}"
+                sent.contains("removed from the conversation"),
+                "durable strip must tell the user the image is gone, sent: {sent}"
             );
         })
         .await;
